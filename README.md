@@ -1,96 +1,116 @@
-# Semana 09 | É possível ler uma senha no tráfego MQTT?
+# Semana 09 | A senha está escondida na tela. E na rede?
 
-Nesta aula, você vai montar **um botão no ESP32**. Ao pressioná-lo, a placa cria uma senha fictícia de seis dígitos e a envia como dado de uma aplicação. Seu desafio é descobrir os seis dígitos no **Wireshark** antes de abrir a mensagem recebida pelo **Node-RED**. A senha muda a cada rodada e serve exclusivamente para esta simulação.
+Você vai transformar o ESP32 em um servidor web e abrir, no seu notebook, a página do **Banco da Bancada**, um banco fictício. A página mostra uma conta de demonstração e uma senha de seis dígitos mascarada por bolinhas. Seu desafio é descobrir esses seis dígitos observando **a sua própria requisição HTTP** no Wireshark.
 
-Você vai observar uma **exposição de informação em texto claro**. A placa publica a senha fictícia no conteúdo da mensagem MQTT, chamado *payload*. As credenciais de acesso ao Wi-Fi e ao broker continuam no ambiente privado do grupo. A atividade é demonstrativa, sem nota ou entrega.
+Você precisa apenas de **um ESP32, um cabo USB de dados e um notebook com Arduino IDE e Wireshark**. Toda a interação acontece no navegador. A atividade termina com uma discussão em sala, sem entrega.
 
-## 1. Prepare a bancada
+## 1. Grave o servidor no ESP32
 
-Separe um ESP32 DevKit clássico, cabo USB de dados, protoboard, botão e dois jumpers. Use o arquivo privado `inteli_broker.h` e o ID numérico já atribuídos ao seu dispositivo.
-
-**Para este teste, execute o Node-RED e o Wireshark no mesmo notebook.** O ESP32 publica no Mosquitto do kit. O Mosquitto encaminha a mensagem ao Node-RED do notebook. É nessa segunda conexão, da qual seu notebook participa, que você vai observar a mensagem. Abrir no navegador o editor do Node-RED hospedado no Raspberry Pi deixa a conexão MQTT no Raspberry.
-
-Antes de começar, confirme que o notebook alcança o endereço do Mosquitto fornecido pelo professor e que a bancada usa **MQTT sobre TCP sem TLS** para a demonstração. Use uma instância local do Node-RED dedicada à aula, assinando somente o tópico da sua placa.
-
-## 2. Monte o botão e grave o ESP32
-
-1. Com o USB desconectado, ligue o **GPIO 27** a um contato do botão e o **GND** ao outro. Escolha dois contatos que só se conectam quando o botão é pressionado. O sketch usa o resistor interno de pull-up.
-2. Conecte o USB. Na Arduino IDE, crie o sketch `Semana09_Senha` e coloque o arquivo `inteli_broker.h` na mesma pasta do `.ino`. Use a biblioteca **PubSubClient**, de Nick O’Leary, como nas semanas anteriores.
-3. Cole o código abaixo. Substitua o **0** em `ID_DISPOSITIVO` pelo número reservado à sua placa. Selecione a placa e a porta USB, carregue o sketch e abra o Monitor Serial em **115200 baud**.
-4. Aguarde **“Pronto. Aguarde a captura antes de pressionar.”** Deixe o botão solto até o passo 4.
+1. Conecte a placa ao notebook pelo USB. Na Arduino IDE, selecione o modelo do seu ESP32 e a porta serial. Se a placa ainda não aparecer no seletor de modelos, instale **esp32 by Espressif Systems** pelo Gerenciador de Placas. As bibliotecas do sketch já acompanham esse pacote.
+2. Crie um sketch chamado **BancoDaBancada**, substitua o conteúdo pelo código abaixo e clique em **Carregar**.
+3. Abra o **Monitor Serial** em **115200 baud**. Se ele estiver vazio, pressione **EN/RESET** uma vez. Anote o **nome do Wi-Fi**, a **chave do Wi-Fi** e o **endereço da página**. A senha que você vai descobrir é outra: a de seis dígitos da conta fictícia.
 
 ```cpp
-#include <Arduino.h>
+#include <WiFi.h>
+#include <WebServer.h>
 #include <esp_system.h>
-#include "inteli_broker.h"
 
-const int ID_DISPOSITIVO = 0;  // Substitua pelo ID da sua placa.
-const int PINO_BOTAO = 27;
-bool enviouNestaRodada = false;
+WebServer servidor(80);
+char senhaDemo[7];
+
+void abrirBanco() {
+  // A conta e a senha são criadas pela simulação.
+  // O aluno envia a rodada ao clicar no único botão da página.
+  String html = R"HTML(<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Banco da Bancada</title>
+<style>
+  body{font:18px system-ui;background:#edf2f4;color:#173235;margin:0;padding:3rem 1rem}
+  main{background:white;max-width:24rem;margin:auto;padding:2rem;border-radius:12px}
+  h1{margin-top:0} dt{color:#425d61} dd{margin:.2rem 0 1rem}
+  button{font:inherit;color:white;background:#075849;padding:.6rem 1rem;border:0;border-radius:5px}
+</style></head><body><main>
+<h1>Banco da Bancada</h1><p>Simulação didática de acesso à conta.</p>
+<dl><dt>Conta de demonstração</dt><dd>Turma IoT · 001</dd>
+<dt>Senha da rodada</dt><dd>● ● ● ● ● ●</dd></dl>
+<form method="post" action="/rodada">
+<button type="submit" name="senha_demo" value=")HTML";
+  html += senhaDemo;
+  html += R"HTML(">Acessar conta de teste</button></form></main></body></html>)HTML";
+  servidor.sendHeader("Cache-Control", "no-store");
+  servidor.send(200, "text/html; charset=utf-8", html);
+}
+
+void receberRodada() {
+  if (servidor.arg("senha_demo") != senhaDemo) {
+    servidor.send(400, "text/plain; charset=utf-8",
+                  "Rodada inválida. Volte à página inicial e atualize.");
+    return;
+  }
+  // Mostra somente o valor gerado pela placa para a conferência final.
+  Serial.printf("Confira depois da captura. Senha da rodada: %s\n", senhaDemo);
+  servidor.send(200, "text/html; charset=utf-8",
+                "<meta charset=utf-8><h1>Conta de teste aberta</h1>"
+                "<p>Saldo fictício: R$ 250,00.</p>");
+}
 
 void setup() {
   Serial.begin(115200);
-  pinMode(PINO_BOTAO, INPUT_PULLUP);
-  if (ID_DISPOSITIVO <= 0) {
-    Serial.println("Preencha ID_DISPOSITIVO e grave novamente.");
+  WiFi.mode(WIFI_AP);
+
+  // Uma rede temporária para a dupla. Permite um notebook conectado.
+  char rede[24], chaveWifi[16];
+  snprintf(rede, sizeof(rede), "BancoLab-%06lX",
+           (unsigned long)(esp_random() & 0xFFFFFF));
+  snprintf(chaveWifi, sizeof(chaveWifi), "Aula-%08lX", (unsigned long)esp_random());
+  if (!WiFi.softAP(rede, chaveWifi, 1, false, 1)) {
+    Serial.println("Falha ao criar o Wi-Fi. Reinicie a placa.");
     while (true) delay(100);
   }
-  InteliBroker.begin(ID_DISPOSITIVO);
-  Serial.println("Pronto. Aguarde a captura antes de pressionar.");
+  snprintf(senhaDemo, sizeof(senhaDemo), "%06lu",
+           (unsigned long)(100000 + esp_random() % 900000));
+  servidor.on("/", HTTP_GET, abrirBanco);
+  servidor.on("/rodada", HTTP_POST, receberRodada);
+  servidor.begin();
+  Serial.printf("Wi-Fi: %s\nChave Wi-Fi: %s\n", rede, chaveWifi);
+  Serial.print("Pagina: http://");
+  Serial.println(WiFi.softAPIP());
 }
 
 void loop() {
-  InteliBroker.loop();  // Mantém a conexão e publica a telemetria periódica.
-
-  if (enviouNestaRodada || digitalRead(PINO_BOTAO) == HIGH) return;
-  delay(25);  // Confirma que o contato do botão estabilizou.
-  if (digitalRead(PINO_BOTAO) == HIGH) return;
-
-  int senhaDemo = 100000 + (esp_random() % 900000);
-  InteliBroker.send("senha_demo", senhaDemo);
-  enviouNestaRodada = true;
-  Serial.println("Senha preparada para a proxima telemetria.");
+  servidor.handleClient();
 }
 ```
 
-O Monitor Serial confirma o pressionamento e mantém o número em segredo para a dinâmica. O header acrescenta `senha_demo` ao próximo pacote periódico. Nos pacotes seguintes, a placa volta a publicar apenas os campos habituais. Cada reinício permite uma nova rodada.
+## 2. Abra o banco fictício
 
-## 3. Prepare o receptor no Node-RED
+1. No notebook, conecte-se ao **Wi-Fi impresso no Monitor Serial**. Quando o sistema avisar que a rede está sem internet, escolha permanecer conectado.
+2. No navegador, digite o endereço completo indicado pela placa, incluindo **`http://`**. Exemplo: `http://192.168.4.1/`.
+3. Confira se a página exibe **Banco da Bancada**, a conta **Turma IoT · 001** e as seis bolinhas. A senha já vem preenchida pela simulação. **Deixe o botão para o próximo passo.**
 
-1. No notebook, execute `node-red` no terminal e abra o endereço que ele indicar, normalmente `http://127.0.0.1:1880`. Se estiver preparando um notebook Windows pela primeira vez, instale uma versão compatível do Node.js, execute `npm install -g node-red` e, em seguida, `node-red`. [Guia oficial de instalação local](https://nodered.org/docs/getting-started/local)
-2. Arraste **mqtt in** e **debug** para a tela. Ligue a saída de **mqtt in** à entrada de **debug**.
-3. Em **mqtt in**, configure o servidor com o endereço, a porta e os dados de acesso da **bancada de demonstração** fornecidos pelo professor. Em **Topic**, escreva `inteli/iot/SEU_ID/telemetria`, trocando `SEU_ID` pelo número do sketch. Selecione saída como **objeto JSON**. Deixe o nó **debug** exibir `msg.payload`.
-4. Clique em **Deploy**. Confirme o indicador **connected** e procure no Debug uma mensagem com o seu `device` e um número de sequência `seq`. Isso comprova que o receptor já está funcionando. **Feche a barra lateral do Debug** para não revelar a resposta no próximo passo.
+## 3. Capture a senha da sua rodada
 
-## 4. Faça o único teste
-
-1. Abra **Wireshark → Capture → Options**. Selecione a interface pela qual o **notebook** chega ao broker do kit. Se o notebook usa cabo, selecione Ethernet, mesmo que o ESP32 esteja no Wi-Fi.
-2. Em **Capture Filter**, limite a captura ao tráfego que o broker da bancada envia para o seu notebook. Se a bancada usar MQTT na porta 1883, use o modelo abaixo. Substitua os textos em maiúsculas pelos dois endereços IPv4 reais. Se o professor informou outra porta, ajuste também o número.
+1. Abra o **Wireshark no mesmo notebook do navegador**. Inicie a captura na interface **Wi-Fi** conectada ao ESP32.
+2. Volte ao navegador e clique uma vez em **Acessar conta de teste**. Quando aparecer o saldo fictício, pare a captura no Wireshark.
+3. Na barra de **filtro de exibição**, cole o filtro abaixo e pressione Enter. Ele seleciona o envio para a rota da atividade.
 
    ```text
-   src host IP_DO_BROKER and dst host IP_DO_NOTEBOOK and tcp src port 1883
+   http.request.method == "POST" && http.request.uri == "/rodada"
    ```
 
-3. Clique em **Start**. Só agora **pressione o botão por um segundo e solte**. Confirme a mensagem no Monitor Serial, aguarde cerca de dez segundos e clique no quadrado vermelho **Stop**.
-4. Na barra **Display Filter**, filtre as publicações do seu dispositivo. Substitua `SEU_ID` pelo valor que você gravou no ESP32 e pressione Enter.
+4. Selecione a linha **POST /rodada**. No painel de detalhes, expanda **HTML Form URL Encoded**. Procure **`senha_demo`** e leia seu valor. Se sua versão do Wireshark mostrar o corpo como dados, selecione-o e procure o texto **`senha_demo=`** na coluna de caracteres do painel de bytes.
+5. Diga os seis dígitos ao colega **antes de consultar o Monitor Serial**. Agora abra o monitor e compare com a linha **Senha da rodada**. Se os valores coincidirem, você comprovou que o navegador transmitiu a senha legível no corpo da requisição.
 
-   ```text
-   mqtt.topic == "inteli/iot/SEU_ID/telemetria"
-   ```
+**Pergunta para fechar:** por que as bolinhas esconderam a senha de quem olhava a tela, mas você conseguiu lê-la no pacote? As bolinhas fazem parte da interface. O método POST coloca os dados no corpo da requisição. Neste teste, o navegador e a placa usam HTTP sem TLS. Em uma conexão HTTPS corretamente validada, o conteúdo da requisição estaria cifrado durante o transporte.
 
-5. Selecione uma linha **Publish Message**. No painel central, expanda **MQ Telemetry Transport Protocol** e selecione **Message**. Leia o JSON no painel de bytes, na coluna de texto à direita. Entre as poucas publicações dessa captura, procure a que contém **`senha_demo`**. Anote mentalmente os seis dígitos e o valor de **`seq`** da mesma mensagem.
-6. Volte ao **Debug** do Node-RED e abra a mensagem com o mesmo **`seq`**. Compare o valor de **`senha_demo`**. **Se os seis dígitos e a sequência coincidiram, você observou a mesma publicação nas duas ferramentas.**
+## Se o teste travar
 
-**Para discutir em sala:** o que permitiu ler a senha sem adivinhar nenhum dígito? O MQTT da bancada transportou um dado sensível em texto claro. Com MQTT sobre TLS configurado e o certificado do broker validado, o conteúdo ficaria cifrado no trecho protegido. O Node-RED, como destinatário autorizado, ainda receberia os dados. A outra decisão de projeto é avaliar se essa senha sequer precisava ser publicada na telemetria.
-
-## Se travar
-
-| O que aconteceu | O que verificar |
+| Sintoma | Como resolver |
 |---|---|
-| O Serial mostra “Senha preparada” antes de apertar o botão. | O GPIO pode estar permanentemente ligado ao GND. Confira o par de contatos do botão e reinicie com ele solto. |
-| O Node-RED fica em *connecting* ou o Debug não mostra o seu ID. | Confira se o notebook alcança o broker, se os dados do grupo estão corretos e se o tópico contém o mesmo ID do sketch. Resolva essa etapa antes de iniciar a captura. |
-| O Debug recebe, mas a captura está vazia. | Confira onde o Node-RED está executando, a interface escolhida e os dois IPs no filtro de captura. No Windows, confira se o Npcap está instalado com o Wireshark. |
-| Há pacotes TCP, mas o filtro MQTT não mostra linhas. | Confira tópico e ID. Se a bancada usar MQTT em uma porta diferente de 1883, use **Analyze → Decode As…** para interpretar aquela porta TCP da bancada como MQTT. |
-| Aparecem `device` e `seq`, mas não `senha_demo`. | O campo aparece em uma única publicação por rodada. Solte o botão, reinicie o ESP32 e espere **Pronto**. Inicie uma nova captura, pressione uma vez e aguarde dois ciclos de telemetria antes de parar. |
+| O notebook não abre a página. | Confira se ele continua no Wi-Fi indicado pelo ESP32 e se o navegador usou **http://**. Use o IP impresso no monitor. |
+| A página abre, mas o filtro não mostra pacotes. | Confirme a interface Wi-Fi escolhida. Volte à página inicial, inicie a captura e só então clique em **Acessar conta de teste**. |
+| Apareceu “Rodada inválida”. | A página pode ter sido aberta antes de uma reinicialização. Conecte-se à rede atual e recarregue a página inicial. |
+| Quero repetir com outro código. | Pressione **EN/RESET**. A placa gera novos dados da rodada, inclusive novo nome e chave do Wi-Fi. Leia o monitor e reconecte o notebook. Para repetir com o mesmo código, basta voltar à página inicial. |
 
-**Referências:** [Campos MQTT no Wireshark](https://www.wireshark.org/docs/dfref/m/mqtt.html) · [Assinatura de tópico no Node-RED](https://cookbook.nodered.org/mqtt/subscribe-to-topic) · [Segurança em IoT na OWASP](https://owasp.org/www-project-internet-of-things/)
+**Referências** · [Espressif: ESP32 em modo ponto de acesso](https://docs.espressif.com/projects/arduino-esp32/en/latest/api/wifi.html) · [Wireshark: campos HTTP](https://www.wireshark.org/docs/dfref/h/http.html)
